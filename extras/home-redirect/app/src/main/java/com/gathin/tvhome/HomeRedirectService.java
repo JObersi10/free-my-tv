@@ -97,7 +97,7 @@ public class HomeRedirectService extends AccessibilityService {
                 // Same push-back the keycode watcher's own redirect already did, for the Appstore's second,
                 // delayed page landing back on top a moment later (fire-buttons' own README documents this).
                 Log.i(TAG, "Appstore's delayed page came back - pushing it back to " + lastKeyRedirectTarget);
-                redirectToConfiguredTarget(lastKeyRedirectTarget);
+                redirectToConfiguredTarget(lastKeyRedirectTarget, null);
                 return;
             }
             checkButtonRedirect(pkg.toString());
@@ -186,12 +186,20 @@ public class HomeRedirectService extends AccessibilityService {
         String target = buttonRedirects.get(pkg);
         if (target == null) return;
         Log.i(TAG, pkg + " opened: " + ("OFF".equals(target) ? "bouncing back (configured OFF)" : "redirecting to " + target));
-        redirectToConfiguredTarget(target);
+        redirectToConfiguredTarget(target, pkg);
     }
 
-    private void redirectToConfiguredTarget(String target) {
+    // sourcePkg is only known for an actual window-watch redirect (an installed app's window
+    // really appeared) - that's the only case with enough to say "X opened instead of Y" the
+    // person recognizes, so it's the only case that gets a notice. The keycode watcher and the
+    // Appstore push-back redirect with sourcePkg == null, which stays silent and instant, exactly
+    // as before this notice existed.
+    private void redirectToConfiguredTarget(String target, String sourcePkg) {
+        String notice = sourcePkg == null ? null : (labelFor(sourcePkg) + " → " + targetLabel(target));
         if (target == null || "OFF".equals(target)) {
-            openLauncher();
+            launchThroughBlackout(
+                    new Intent().setComponent(new ComponentName(REDIRECT_PACKAGE, REDIRECT_ACTIVITY)),
+                    new Intent(this, MainActivity.class), notice);
             return;
         }
         Intent launch = getPackageManager().getLaunchIntentForPackage(target);
@@ -200,7 +208,19 @@ public class HomeRedirectService extends AccessibilityService {
             openLauncher();
             return;
         }
-        launchThroughBlackout(launch, null);
+        launchThroughBlackout(launch, null, notice);
+    }
+
+    private String targetLabel(String target) {
+        return (target == null || "OFF".equals(target)) ? "Home" : labelFor(target);
+    }
+
+    private String labelFor(String pkg) {
+        try {
+            return getPackageManager().getApplicationLabel(getPackageManager().getApplicationInfo(pkg, 0)).toString();
+        } catch (Exception e) {
+            return pkg;
+        }
     }
 
     // ---- keycode-based redirect (button's app not installed/enabled) ------------------------------
@@ -250,7 +270,7 @@ public class HomeRedirectService extends AccessibilityService {
                     Log.i(TAG, "keyCode " + keyCode + " pressed (app not installed/enabled): redirecting to " + target);
                     lastKeyRedirectAt = SystemClock.uptimeMillis();
                     lastKeyRedirectTarget = target;
-                    handler.post(() -> redirectToConfiguredTarget(target));
+                    handler.post(() -> redirectToConfiguredTarget(target, null));
                 }
             }
         } catch (Exception e) {
@@ -266,11 +286,18 @@ public class HomeRedirectService extends AccessibilityService {
     // transition with no animation telling it to do otherwise. fallback (nullable) is tried if primary
     // doesn't actually start (not installed, SecurityException, etc).
     private void launchThroughBlackout(Intent primary, Intent fallback) {
+        launchThroughBlackout(primary, fallback, null);
+    }
+
+    private void launchThroughBlackout(Intent primary, Intent fallback, String notice) {
         Intent via = new Intent(this, BlackoutActivity.class)
                 .putExtra(BlackoutActivity.EXTRA_TARGET, primary.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
         if (fallback != null) {
             via.putExtra(BlackoutActivity.EXTRA_FALLBACK, fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION));
+        }
+        if (notice != null) {
+            via.putExtra(BlackoutActivity.EXTRA_NOTICE, notice);
         }
         startActivity(via);
     }
