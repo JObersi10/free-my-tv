@@ -77,13 +77,25 @@ require_cmd() { command -v "$1" >/dev/null 2>&1 || { err "$1 not found. $2"; exi
 multiselect() {
   local title="$1" outvar="$2" defaults="$3"; shift 3
   local -a items=("$@") checked
-  local n=${#items[@]} i cur=0 key seq
+  local n=${#items[@]} i cur=0 key seq cols maxlen
   IFS=',' read -r -a checked <<< "$defaults"
 
   if [ ! -t 0 ] || [ ! -r /dev/tty ]; then
     eval "$outvar=(\"\${checked[@]}\")"
     return
   fi
+
+  # Truncate to the terminal's real width (minus the " X Y " prefix) so every item is guaranteed
+  # exactly one terminal row: a wrapped line broke the up-by-n-lines redraw math below (each
+  # redraw landed one row short, so the old list stayed on screen under the new one). A saved-
+  # cursor-position redraw (\033[s/\033[u) was tried instead and has the opposite problem — once
+  # the list is tall enough to scroll the terminal, the saved absolute position goes stale and
+  # redraws drift downward, which is the actual duplicating seen after that attempt.
+  cols="$(tput cols 2>/dev/null)"; [ -n "$cols" ] || cols=80
+  maxlen=$((cols - 6))
+  for ((i = 0; i < n; i++)); do
+    [ "${#items[i]}" -gt "$maxlen" ] && items[i]="${items[i]:0:$((maxlen - 1))}…"
+  done
 
   _ms_draw() {
     local j mark arrow
@@ -102,7 +114,11 @@ multiselect() {
     IFS= read -rsn1 key </dev/tty
     case "$key" in
       $'\x1b')
-        seq=""; read -rsn2 -t 0.02 seq </dev/tty
+        # -t needs a whole second here, not a fraction: macOS's stock /bin/bash is 3.2, whose
+        # `read -t` only accepts integers and errors out (loudly, mid-redraw) on anything else.
+        # Harmless for how this is used — a real arrow sequence's bytes arrive together anyway,
+        # so this only ever actually waits out the full second for a bare, standalone Escape.
+        seq=""; read -rsn2 -t 1 seq </dev/tty
         case "$seq" in
           '[A') cur=$(((cur - 1 + n) % n)) ;;
           '[B') cur=$(((cur + 1) % n)) ;;
@@ -243,14 +259,25 @@ detect_device() {
     confirm "Continue anyway on this non-Fire-TV device?" N || { err "Aborted."; exit 1; }
   fi
 
+  FIREOS_MAJOR=""
   if [ -n "$FIREOS" ]; then
-    local major="${FIREOS%%.*}"
-    case "$major" in
-      ''|*[!0-9]*) : ;;
-      *) if [ "$major" -lt 7 ]; then
+    FIREOS_MAJOR="${FIREOS%%.*}"
+    case "$FIREOS_MAJOR" in
+      ''|*[!0-9]*) FIREOS_MAJOR="" ;;
+      *) if [ "$FIREOS_MAJOR" -lt 7 ]; then
            warn "Fire OS $FIREOS detected — this script targets 2022-and-up Fire TV devices (Fire OS 7/8)."
            warn "Older Fire OS may refuse 'pm disable-user' outright (needs 'pm hide' + root instead),"
            warn "and some package names below may not exist on it."
+           # Confirmed not a config/permission issue: Fire OS 6's AccessibilityManagerService silently
+           # rejects enabled_accessibility_services writes no matter what's granted, even right after a
+           # reboot. Independently confirmed by github.com/toolicious/home-on-fire (a well-tested,
+           # purpose-built third-party tool using the same technique) listing Fire OS 6 and older as
+           # "Not supported — tested ... and the redirect does not work there." Not expected to ever be
+           # fixable without root, so the Home-redirect helper below refuses outright on Fire OS 6.
+           warn "Note: the Home-redirect helper (Home button -> FreeMyTV) is NOT supported on Fire OS 6"
+           warn "and won't be — Fire OS 6's AccessibilityManagerService blocks it at the platform level,"
+           warn "confirmed independently by github.com/toolicious/home-on-fire. Debloat and app installs"
+           warn "below still work fine; you'll just open FreeMyTV manually instead of via the Home button."
            confirm "Continue anyway?" N || { err "Aborted."; exit 1; }
          fi ;;
     esac
@@ -275,6 +302,31 @@ is_protected() {
   local pkg="$1" p
   for p in "${NEVER_TOUCH[@]}"; do [ "$p" = "$pkg" ] && return 0; done
   return 1
+}
+
+# pkg_present pkg1 [pkg2 ...] — true if any of these is actually on this device (against the
+# PKG_LIST_ALL snapshot detect_device took once, no adb round trip here).
+pkg_present() {
+  local p
+  for p in "$@"; do
+    printf '%s\n' "$PKG_LIST_ALL" | grep -qx "package:$p" && return 0
+  done
+  return 1
+}
+
+# pkg_disabled pkg — true if that one package is currently disabled.
+pkg_disabled() { printf '%s\n' "$PKG_LIST_DISABLED" | grep -qx "package:$1"; }
+
+# category_done "pkg1 pkg2 ..." — true (nothing left to do) when every package in this
+# space-separated list that's actually on the device is already disabled, including the trivial
+# case where none of them are on the device at all. False as soon as it finds one present package
+# that isn't disabled yet — the only case actually worth asking the user about.
+category_done() {
+  local pkg
+  for pkg in $1; do
+    pkg_present "$pkg" && ! pkg_disabled "$pkg" && return 1
+  done
+  return 0
 }
 
 echo '#!/usr/bin/env bash' > "$STATE_FILE"
@@ -309,13 +361,75 @@ disable_pkgs() {   # disable_pkgs "label for log output" pkg1 pkg2 ...
 ### ---------------------------------------------------------------- package data
 PKGS_TELEMETRY="com.amazon.client.metrics.api com.amazon.metrics.api com.amazon.tv.fw.metrics com.amazon.wirelessmetrics.service com.amazon.perfcollection com.amazon.dp.logger com.amazon.ceviche com.amazon.tv.developer.dataservice com.amazon.wifilocker com.amazon.device.telemetry.emitter"
 
-PKGS_ADS="com.amazon.kso.blackbird com.amazon.sneakpeek com.amazon.hybridadidservice com.amazon.hedwig com.amazon.tv.easyupgrade com.amazon.device.sale.service com.amazon.shoptv.client com.amazon.shoptv.firetv.client com.amazon.minitv.android.app com.amazon.imdb.tv.android.app"
+PKGS_ADS="com.amazon.kso.blackbird com.amazon.sneakpeek com.amazon.hybridadidservice com.amazon.hedwig com.amazon.tv.easyupgrade com.amazon.device.sale.service com.amazon.shoptv.client com.amazon.shoptv.firetv.client com.amazon.minitv.android.app com.amazon.imdb.tv.android.app com.amazon.csm.htmlruntime"
 
-PKGS_BLOAT="com.amazon.tahoe com.amazon.bueller.music com.amazon.bueller.photos com.amazon.cloud9 com.amazon.tv.website_launcher com.imdb.livingroom.firetv com.amazon.tmm.tutorial com.amazon.storm.lightning.tutorial com.amazon.whad com.amazon.whasettings com.amazon.wha.mediabrowserservice com.amazon.whisperjoin.middleware.np com.amazon.whisperjoin.wss.wifiprovisioner com.amazon.tv.ffsprovisioneeclient com.amazon.ods.kindleconnect com.amazon.gamehub com.amazon.livedeviceservice com.amazon.franktvinput com.amazon.tv.livetv"
+# com.amazon.recess/naatyam/neodelegate: undocumented purpose even upstream, but cross-checked against
+# github.com/Gathin23/cleanyourtv (a second real Fire OS 6 device, disabled 10+ days, nothing broke).
+# com.android.printspooler: no printing on a TV, same source.
+PKGS_BLOAT="com.amazon.tahoe com.amazon.bueller.music com.amazon.bueller.photos com.amazon.cloud9 com.amazon.tv.website_launcher com.imdb.livingroom.firetv com.amazon.tmm.tutorial com.amazon.storm.lightning.tutorial com.amazon.whad com.amazon.whasettings com.amazon.wha.mediabrowserservice com.amazon.whisperjoin.middleware.np com.amazon.whisperjoin.wss.wifiprovisioner com.amazon.tv.ffsprovisioneeclient com.amazon.ods.kindleconnect com.amazon.gamehub com.amazon.livedeviceservice com.amazon.franktvinput com.amazon.tv.livetv com.amazon.recess com.amazon.naatyam com.amazon.neodelegate com.android.printspooler"
 
 PKGS_NOISE="com.amazon.privacypassservice com.amazon.providers.contentsupport com.amazon.systemnotices com.amazon.tv.releasenotes com.amazon.uxnotification"
 
 PKGS_ALEXA_EXTRAS="com.amazon.tv.alexaalerts com.amazon.tv.alexanotifications com.amazon.alexa.externalmediaplayer.fireos com.amazon.alexamediaplayer.runtime.ftv com.amazon.aiondec"
+
+# Everything above is the fallback when this can't reach github.com/Gathin23/cleanyourtv (a far larger,
+# actively-maintained per-device debloat database — 300+ TV/box models — than anything hand-rolled here
+# could keep up with). Called once from MAIN after detect_device sets $MODEL: finds that exact model's
+# examples/*/debloat.txt via GitHub code search, and merges its package list into the categories above by
+# matching each section's own comment header (so the y/n-per-category UX stays the same either way). A
+# "Streaming apps not used" section is a personal pick, not a safe default, and is never pulled in.
+fetch_cleanyourtv_debloat() {
+  local model="$1" path url content section="" line pkg
+  [ -n "$model" ] || return 1
+  command -v gh >/dev/null 2>&1 || return 1
+  path="$(gh api "search/code?q=${model}+repo:Gathin23/cleanyourtv" --jq \
+    '.items[] | select(.path | test("^examples/.*/debloat\\.txt$")) | .path' 2>/dev/null | head -1)"
+  if [ -z "$path" ]; then
+    log "No cleanyourtv list found for $model — using the built-in debloat list."
+    return 1
+  fi
+  url="https://raw.githubusercontent.com/Gathin23/cleanyourtv/main/$path"
+  content="$(curl -sL "$url" 2>/dev/null)"
+  if [ -z "$content" ]; then
+    warn "Found $path on cleanyourtv but couldn't fetch it — using the built-in debloat list."
+    return 1
+  fi
+
+  local telemetry="" ads="" bloat="" noise="" alexa=""
+  while IFS= read -r line; do
+    if [ -z "${line// /}" ]; then continue; fi
+    case "$line" in
+      \#*)
+        if echo "$line" | grep -qi "telemetry\|metrics, logs"; then section=telemetry
+        elif echo "$line" | grep -qi "^# ads,\|sponsored"; then section=ads
+        elif echo "$line" | grep -qi "preloaded"; then section=bloat
+        elif echo "$line" | grep -qi "alexa extras"; then section=alexa
+        elif echo "$line" | grep -qi "system notices\|notices, releas"; then section=noise
+        elif echo "$line" | grep -qi "streaming apps"; then section=skip
+        fi
+        continue
+        ;;
+    esac
+    pkg="${line%%[[:space:]]*}"
+    pkg="${pkg%%#*}"
+    [ -z "$pkg" ] && continue
+    case "$section" in
+      telemetry) telemetry="$telemetry $pkg" ;;
+      ads) ads="$ads $pkg" ;;
+      bloat) bloat="$bloat $pkg" ;;
+      alexa) alexa="$alexa $pkg" ;;
+      noise) noise="$noise $pkg" ;;
+    esac
+  done <<<"$content"
+
+  [ -n "$telemetry" ] && PKGS_TELEMETRY="$PKGS_TELEMETRY $telemetry"
+  [ -n "$ads" ] && PKGS_ADS="$PKGS_ADS $ads"
+  [ -n "$bloat" ] && PKGS_BLOAT="$PKGS_BLOAT $bloat"
+  [ -n "$alexa" ] && PKGS_ALEXA_EXTRAS="$PKGS_ALEXA_EXTRAS $alexa"
+  [ -n "$noise" ] && PKGS_NOISE="$PKGS_NOISE $noise"
+  ok "Merged $model's package list from cleanyourtv ($path) into the categories above."
+  return 0
+}
 
 # Fire TV's own OTA/system-update checker. Asked about in the app-installer section, next to NetGuard.
 OTA_PACKAGES="com.amazon.device.software.ota"
@@ -465,7 +579,7 @@ ensure_build_tools() {
   export JAVA_HOME="$jh"
   export PATH="$JAVA_HOME/bin:$PATH"
 
-  for d in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" /Volumes/SABRENT/Applications/AndroidSDK \
+  for d in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" \
            "$HOME/Library/Android/sdk" "$HOME/Android/Sdk" \
            /opt/homebrew/share/android-commandlinetools /usr/local/share/android-commandlinetools; do
     [ -n "$d" ] && [ -d "$d/build-tools" ] && { sdk="$d"; break; }
@@ -491,33 +605,35 @@ build_and_install_freemytv() {
     return 1
   fi
   apk="$src_dir/FreeMyTV.apk"
-  if ! ensure_build_tools; then
-    if [ -f "$apk" ]; then
-      warn "No JDK/Android SDK to rebuild — installing the FreeMyTV.apk already sitting in freemytv-src/ instead."
-      warn "That's whatever was last built there; any source/config edits since then won't be in it."
-    else
-      warn "No JDK/Android SDK and no FreeMyTV.apk already built locally — falling back to a GitHub release."
-      url="$(gh_pick_asset JObersi10/free-my-tv "\\.apk$" 1)"   # our fork's rolling "dev" release (a prerelease
-      if [ -n "$url" ]; then                                    # tag) carries the same customizations as the
-        log "Using the customized fork's dev build (github.com/JObersi10/free-my-tv) instead of a local build."
-        install_apk_from_url "FreeMyTV (fork dev release)" "$url"
-        return $?
-      fi
-      warn "Fork has no dev release yet — falling back to the generic upstream one (github.com/simbasjungles/"
-      warn "free-my-tv). That build won't have our customizations (Curaçao location, dark theme, Celsius,"
-      warn "crypto ticker off, the extra shelf apps, Unsplash) — install Android Studio (gives both the JDK"
-      warn "and SDK) and re-run to get the customized build, or push to the fork to get its dev release going."
-      url="$(gh_pick_asset simbasjungles/free-my-tv "\\.apk$" 0)"
-      install_apk_from_url "FreeMyTV (generic release)" "$url"
-      return $?
-    fi
-  else
+  # The fork's dev-release CI rebuilds on every push, so it's always at least as fresh as anything
+  # built locally — try it first, every time, rather than assuming a local JDK/SDK is set up (it
+  # usually isn't, and where to look for one shouldn't be guessed either — don't hardcode a path
+  # to a specific external drive/dock here again).
+  log "Trying the fork's dev release (github.com/JObersi10/free-my-tv) first ..."
+  url="$(gh_pick_asset JObersi10/free-my-tv "\\.apk$" 1)"
+  if [ -n "$url" ]; then
+    install_apk_from_url "FreeMyTV (fork dev release)" "$url"
+    return $?
+  fi
+  warn "Fork's dev release wasn't reachable — trying a local build instead."
+  if ensure_build_tools; then
     [ -f "$src_dir/config.properties" ] || cp "$src_dir/config.example.properties" "$src_dir/config.properties"
     log "Building FreeMyTV from the local source (first build can take a minute) ..."
     if ! (cd "$src_dir" && ./build.sh); then
       err "FreeMyTV build failed — see its output above."
       return 1
     fi
+  elif [ -f "$apk" ]; then
+    warn "No local JDK/SDK either — installing the FreeMyTV.apk already sitting in freemytv-src/"
+    warn "instead. That's whatever was last built there; it may predate recent fixes."
+  else
+    warn "No dev release reachable, no local JDK/SDK, and no FreeMyTV.apk already built locally —"
+    warn "falling back to the generic upstream release (github.com/simbasjungles/free-my-tv). That build"
+    warn "won't have our customizations (Curaçao location, dark theme, Celsius, crypto ticker off, the"
+    warn "extra shelf apps, Unsplash)."
+    url="$(gh_pick_asset simbasjungles/free-my-tv "\\.apk$" 0)"
+    install_apk_from_url "FreeMyTV (generic release)" "$url"
+    return $?
   fi
   [ -f "$apk" ] || { err "Build did not produce $apk"; return 1; }
   if ! install_local_apk "FreeMyTV" "$apk"; then
@@ -533,41 +649,228 @@ build_and_install_freemytv() {
   return 0
 }
 
-build_and_install_home_redirect() {
-  local launcher_dir="$SCRIPT_DIR/home-redirect/launcher" apk
+build_and_install_home_redirect() {   # build_and_install_home_redirect [replace_home=1]
+  local replace_home="${1:-1}"
+  local launcher_dir="$SCRIPT_DIR/home-redirect/launcher" apk url
+  if [ -n "$FIREOS_MAJOR" ] && [ "$FIREOS_MAJOR" -lt 7 ]; then
+    err "Not supported on Fire OS 6 and won't be — its AccessibilityManagerService blocks the Home"
+    err "redirect at the platform level (confirmed via github.com/toolicious/home-on-fire's own"
+    err "compatibility testing, not just this device). Skipping; open FreeMyTV manually instead."
+    return 1
+  fi
   if [ ! -d "$launcher_dir" ]; then
     err "home-redirect/launcher not found next to universal.sh — skipping."
     return 1
   fi
   apk="$launcher_dir/app/build/outputs/apk/debug/app-debug.apk"
-  if ! ensure_build_tools; then
-    if [ -f "$apk" ]; then
-      warn "No JDK/Android SDK to rebuild — installing the app-debug.apk already sitting in home-redirect/"
-      warn "launcher/ instead. That's whatever was last built there; any code changes since won't be in it."
-      warn "(There's no downloadable release for this helper — it's a custom local component.)"
-    else
-      err "No JDK/Android SDK and no app-debug.apk already built locally — skipping the Home-redirect helper."
-      return 1
-    fi
+  # Same fork+CI pattern as FreeMyTV: this helper is built on every push to
+  # github.com/JObersi10/free-my-tv (extras/home-redirect/) and published as HomeRedirect.apk on
+  # that same rolling "dev" release — try it first, every time, rather than assuming a local
+  # JDK/SDK is set up.
+  log "Trying the fork's dev release (github.com/JObersi10/free-my-tv) first ..."
+  url="$(gh_pick_asset JObersi10/free-my-tv "^HomeRedirect\\.apk$" 1)"
+  if [ -n "$url" ]; then
+    install_apk_from_url "Home-redirect helper (fork dev release)" "$url" || return 1
+    apk=""   # already installed above; skip the shared install_local_apk call below
   else
-    log "Building the Home-redirect helper (first build downloads Gradle + deps, can take a few minutes) ..."
-    echo "sdk.dir=$ANDROID_HOME" > "$launcher_dir/local.properties"
-    if ! (cd "$launcher_dir" && ./gradlew assembleDebug -q --console=plain); then
-      err "Build failed — see Gradle's output above."
+    warn "Fork's dev release wasn't reachable — trying a local build instead."
+    if ensure_build_tools; then
+      log "Building the Home-redirect helper (first build downloads Gradle + deps, can take a few minutes) ..."
+      echo "sdk.dir=$ANDROID_HOME" > "$launcher_dir/local.properties"
+      if ! (cd "$launcher_dir" && ./gradlew assembleDebug -q --console=plain); then
+        err "Build failed — see Gradle's output above."
+        return 1
+      fi
+    elif [ -f "$apk" ]; then
+      warn "No local JDK/SDK either — installing the app-debug.apk already sitting in"
+      warn "home-redirect/launcher/ instead. That's whatever was last built there; it may predate recent fixes."
+    else
+      err "No dev release reachable, no local JDK/SDK, and no app-debug.apk already built locally —"
+      err "skipping the Home-redirect helper."
       return 1
     fi
   fi
-  [ -f "$apk" ] || { err "Build did not produce $apk"; return 1; }
-  install_local_apk "Home-redirect helper" "$apk" || return 1
+  if [ -n "$apk" ]; then
+    [ -f "$apk" ] || { err "Build did not produce $apk"; return 1; }
+    install_local_apk "Home-redirect helper" "$apk" || return 1
+  fi
   adb -s "$DEVICE" shell pm grant com.gathin.tvhome android.permission.WRITE_SECURE_SETTINGS >/dev/null 2>&1
+  # READ_LOGS: lets the button-redirect's keycode watcher see "Remote button pressed" lines, for buttons
+  # whose app isn't installed/enabled (window-watch alone can't catch that case at all).
+  adb -s "$DEVICE" shell pm grant com.gathin.tvhome android.permission.READ_LOGS >/dev/null 2>&1
   adb -s "$DEVICE" shell settings put secure enabled_accessibility_services com.gathin.tvhome/com.gathin.tvhome.HomeRedirectService
   adb -s "$DEVICE" shell settings put secure accessibility_enabled 1
   echo "adb -s \"\$1\" shell pm uninstall com.gathin.tvhome >/dev/null 2>&1 && echo removed home-redirect helper" >> "$STATE_FILE"
-  ok "Home-redirect helper installed and enabled."
-  log "Escape hatch: FreeMyTV's Shortcuts row has a 'Fire TV Home' button that pauses the redirect for 45s."
-  log "Testing it — sending a Home keypress ..."
-  sleep 1
-  adb -s "$DEVICE" shell input keyevent KEYCODE_HOME
+  adb -s "$DEVICE" shell "run-as com.gathin.tvhome mkdir -p files" >/dev/null 2>&1
+  if [ "$replace_home" = 1 ]; then
+    adb -s "$DEVICE" shell "run-as com.gathin.tvhome sh -c 'rm -f files/home_redirect_off'" >/dev/null 2>&1
+    ok "Home-redirect helper installed and enabled."
+    log "Escape hatch: FreeMyTV's Shortcuts row has a 'Fire TV Home' button that pauses the redirect for 45s."
+    log "Testing it — sending a Home keypress in 3s (gives the accessibility service a moment to finish registering) ..."
+    sleep 3
+    adb -s "$DEVICE" shell input keyevent KEYCODE_HOME
+  else
+    adb -s "$DEVICE" shell "run-as com.gathin.tvhome sh -c 'touch files/home_redirect_off'" >/dev/null 2>&1
+    ok "Home-redirect helper installed and enabled (Home button left alone — only used for remapping app buttons below)."
+  fi
+}
+
+# configure_button_redirects — lets the remote's dedicated quick-launch app buttons (Netflix,
+# Prime Video, Disney+, Peacock, ...) open something else instead, or just bounce back to the
+# Home-redirect launcher. Needs HomeRedirectService already installed+enabled (same service,
+# extended): Fire OS never hands these buttons to accessibility's onKeyEvent either (confirmed
+# live, same as the Home key above), so there's no way to block the press itself — instead this
+# watches for the real app's window appearing and jumps away before the user settles on it. That
+# means it fires the same way whether the app was opened by its remote button or its home-screen
+# icon, since Fire OS gives no event data to tell those apart.
+#
+# Both which apps are installed AND which physical button opens which app differ per device/
+# remote model, so nothing here is hardcoded: it detects each button live (press it, we read the
+# foreground app) and offers only apps actually installed on THIS TV as redirect targets.
+configure_button_redirects() {
+  echo
+  confirm "Remap the remote's dedicated app-launch buttons (Netflix/Prime Video/Disney+/Peacock/etc.) to open something else, or turn them off?" N || return 0
+  log "When a remapped button's app is actually installed, a brief on-screen notice (e.g. \"Netflix ->"
+  log "Disney+\") shows for about 2s before the redirect — press Enter/center on the remote to skip it"
+  log "right away. Buttons whose app isn't installed redirect silently (there's no app window to name)."
+
+  if [ "$INSTALLED_HOME_REDIRECT" != 1 ]; then
+    log "This needs the same small Home-redirect helper app (just the Home button itself stays alone,"
+    log "since you said no to replacing it — only the app-button remapping below uses it)."
+    build_and_install_home_redirect 0 || { err "Couldn't install it — skipping button remapping."; return 1; }
+  fi
+
+  log "Fetching the apps actually installed on this TV ..."
+  local -a app_pkgs=()
+  local pkg_line
+  # mapfile/readarray isn't in macOS's stock bash 3.2 — a plain read loop works on both.
+  while IFS= read -r pkg_line; do
+    [ -n "$pkg_line" ] && app_pkgs+=("$pkg_line")
+  done < <(adb -s "$DEVICE" shell "cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LEANBACK_LAUNCHER" 2>/dev/null \
+    | tr -d '\r' | grep -E '^ *[A-Za-z0-9_.]+/[A-Za-z0-9_.]+$' | sed 's/^ *//' | cut -d/ -f1 | sort -u)
+  if [ "${#app_pkgs[@]}" -eq 0 ]; then
+    err "Couldn't read this TV's installed-app list — skipping button remapping."
+    return 1
+  fi
+  ok "Found ${#app_pkgs[@]} openable app(s) on this TV."
+
+  warn "Heads up: if the button's app is actually installed, remapping it means that app stops opening"
+  warn "entirely — not just from this button. Fire OS can't tell 'pressed the button' from 'tapped the"
+  warn "app's own icon', so this redirect fires either way. Only remap an app you're OK losing access to"
+  warn "(or that isn't installed in the first place)."
+
+  log "Button layout differs by remote, so press each one you want to remap (one at a time) — I'll"
+  log "detect what it currently opens. If its app is installed, I detect it by what opens; if the app"
+  log "isn't installed, pressing it just opens the Amazon Appstore page for it — I can still remap that"
+  log "button by reading the raw keypress from the log instead, no need to install the app first. Press"
+  log "Enter with nothing pressed when you're done."
+  local -a detected=()
+  local n pkg already dup keycode
+  while [ "${#detected[@]}" -lt 8 ]; do
+    read -r -p "Press a quick-launch button now, then Enter here (blank Enter to stop): " n </dev/tty
+    [ -z "$n" ] && break
+    pkg="$(adb -s "$DEVICE" shell dumpsys activity activities 2>/dev/null | grep -m1 'mResumedActivity' | sed -E 's/.*u0 ([^ /]+)\/.*/\1/')"
+    if [ -z "$pkg" ]; then
+      warn "Couldn't read what's in front right now — try again."
+      continue
+    fi
+    if [ "$pkg" = "com.amazon.venezia" ]; then
+      # The app isn't installed/enabled, so there's no window to match by package - but Fire OS's own
+      # key policy logs the raw press first (KeyPressReceiver), which the Home-redirect helper's keycode
+      # watcher can act on instead (needs READ_LOGS, granted above). Grab that keycode now.
+      keycode="$(adb -s "$DEVICE" shell "logcat -d | grep -m1 'Remote button pressed'" 2>/dev/null \
+        | grep -oE 'keyCode: [0-9]+' | grep -oE '[0-9]+')"
+      if [ -z "$keycode" ]; then
+        warn "That opened the Amazon Appstore (app not installed) and I couldn't read the keycode from the"
+        warn "log — either install the app and press the button again, or try pressing it again now."
+        continue
+      fi
+      pkg="KEY$keycode"
+      ok "Detected: button sends keycode $keycode (its app isn't installed, so it opens the Appstore)"
+      if ! confirm "Reprogram this button?" Y; then
+        log "Skipping it — press a different button, or blank Enter to stop."
+        continue
+      fi
+      dup=0
+      for already in "${detected[@]}"; do [ "$already" = "$pkg" ] && dup=1; done
+      if [ "$dup" = 1 ]; then
+        warn "keycode $keycode was already detected from an earlier button — press a different one, or blank Enter to stop."
+        continue
+      fi
+      detected+=("$pkg")
+      continue
+    fi
+    if [ "$pkg" = "com.amazon.tv.launcher" ] || [ "$pkg" = "io.freemytv" ] || [ "$pkg" = "com.gathin.tvhome" ]; then
+      warn "That opened $pkg (the launcher itself) — that's not a quick-launch app button, skipping it."
+      continue
+    fi
+    dup=0
+    for already in "${detected[@]}"; do [ "$already" = "$pkg" ] && dup=1; done
+    if [ "$dup" = 1 ]; then
+      warn "$pkg was already detected from an earlier button — press a different one, or blank Enter to stop."
+      continue
+    fi
+    ok "Detected: $pkg"
+    if ! confirm "Reprogram this button?" Y; then
+      log "Skipping $pkg — press a different button, or blank Enter to stop."
+      continue
+    fi
+    detected+=("$pkg")
+  done
+
+  if [ "${#detected[@]}" -eq 0 ]; then
+    log "No buttons detected — nothing remapped."
+    return 0
+  fi
+
+  local -a lines=()
+  local src i choice target label
+  for src in "${detected[@]}"; do
+    echo
+    case "$src" in
+      KEY*) label="the button that opened the Appstore (keycode ${src#KEY}, app not installed)" ;;
+      *) label="$src" ;;
+    esac
+    log "What should ${BLD}$label${RST}'s button open instead?"
+    for ((i = 0; i < ${#app_pkgs[@]}; i++)); do
+      printf '  %2d) %s\n' "$((i + 1))" "${app_pkgs[i]}"
+    done
+    read -r -p "Number, 'off' to disable it, or Enter to leave it alone: " choice </dev/tty
+    target=""
+    case "$choice" in
+      '') continue ;;
+      off | OFF) target="OFF" ;;
+      *)
+        if [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -ge 1 ] && [ "$choice" -le "${#app_pkgs[@]}" ]; then
+          target="${app_pkgs[$((choice - 1))]}"
+        else
+          warn "Not a valid choice — leaving $src alone."
+          continue
+        fi
+        ;;
+    esac
+    lines+=("$src=$target")
+    ok "$label -> $target"
+  done
+
+  if [ "${#lines[@]}" -eq 0 ]; then
+    log "No buttons remapped."
+    return 0
+  fi
+
+  local cfg="$WORKDIR/button_redirects.txt"
+  {
+    echo "# Written by universal.sh - source.package=target.package, or source.package=OFF."
+    printf '%s\n' "${lines[@]}"
+  } >"$cfg"
+  adb -s "$DEVICE" shell "run-as com.gathin.tvhome mkdir -p files" >/dev/null 2>&1
+  if ! adb -s "$DEVICE" shell "run-as com.gathin.tvhome sh -c 'cat > files/button_redirects.txt'" <"$cfg" 2>/dev/null; then
+    err "Couldn't push the config into com.gathin.tvhome's storage — button remapping not applied."
+    return 1
+  fi
+  ok "Button remapping applied — takes effect immediately, no restart needed."
+  ok "Remember: a remapped installed app's button shows a skippable on-screen notice first (Enter/center skips it)."
+  echo "adb -s \"\$1\" shell \"run-as com.gathin.tvhome sh -c 'rm -f files/button_redirects.txt'\" >/dev/null 2>&1" >>"$STATE_FILE"
 }
 
 ### =================================================================== MAIN
@@ -584,6 +887,7 @@ log "Debloats, installs apps, and (optionally) replaces the Home button — all 
 echo
 connect_device
 detect_device
+fetch_cleanyourtv_debloat "$MODEL"
 
 [ -n "$EXTRA_DISABLE" ] && disable_pkgs "extra (your one-off list)" $EXTRA_DISABLE
 
@@ -591,15 +895,38 @@ echo
 log "${BLD}Debloat menu${RST} — each category only disables packages (nothing is uninstalled), and every"
 log "change is reversible with: ./universal.sh --restore"
 
-confirm "Disable telemetry, crash & usage reporting?" Y && disable_pkgs "telemetry" $PKGS_TELEMETRY
-confirm "Disable ads, sponsored rows & upsell promos?" Y && disable_pkgs "ads" $PKGS_ADS
-confirm "Disable unused preloaded Amazon apps (Kids/FreeTime, Music, Photos, Silk browser, IMDb, whole-home audio, device-pairing helpers)?" Y && disable_pkgs "bloat" $PKGS_BLOAT
-confirm "Disable system notices, release notes & UX popups?" Y && disable_pkgs "system noise" $PKGS_NOISE
-confirm "Disable Alexa EXTRAS — alarms/timers/notifications/Alexa-controlled music? (voice search itself stays on either way, it's not in this list)" N && disable_pkgs "Alexa extras" $PKGS_ALEXA_EXTRAS
+# ask_category "question" default "$PKGS" "label" — skips the question entirely (no adb round
+# trip either, category_done checks the PKG_LIST_ALL/_DISABLED snapshot) when every package in
+# it that's actually on this device is already disabled, or none of them are on it at all.
+ask_category() {
+  local q="$1" def="$2" pkgs="$3" label="$4"
+  if category_done "$pkgs"; then
+    ok "$label: already disabled (or not on this device) — skipping."
+  else
+    confirm "$q" "$def" && disable_pkgs "$label" $pkgs
+  fi
+}
+ask_category "Disable telemetry, crash & usage reporting?" Y "$PKGS_TELEMETRY" "telemetry"
+ask_category "Disable ads, sponsored rows & upsell promos?" Y "$PKGS_ADS" "ads"
+ask_category "Disable unused preloaded Amazon apps (Kids/FreeTime, Music, Photos, Silk browser, IMDb, whole-home audio, device-pairing helpers)?" Y "$PKGS_BLOAT" "bloat"
+ask_category "Disable system notices, release notes & UX popups?" Y "$PKGS_NOISE" "system noise"
+ask_category "Disable Alexa EXTRAS — alarms/timers/notifications/Alexa-controlled music? (voice search itself stays on either way, it's not in this list)" N "$PKGS_ALEXA_EXTRAS" "Alexa extras"
 
 echo
-if confirm "Go through preinstalled streaming apps you don't use, one by one?" Y; then
-  stream_item() { local label="$1"; shift; confirm "  Disable $label?" Y && disable_pkgs "$label" "$@"; }
+# Only ever asks about streaming apps actually on this device (pkg_present, against the
+# PKG_LIST_ALL snapshot) — most of these 13 aren't preinstalled on any given Fire TV, and asking
+# about ones that aren't there was just dead questions to click through.
+stream_item() {
+  local label="$1"; shift
+  pkg_present "$@" || return 0
+  if category_done "$*"; then
+    ok "  $label: already disabled — skipping."
+  else
+    confirm "  Disable $label?" Y && disable_pkgs "$label" "$@"
+  fi
+}
+STREAM_PKGS_ALL="com.hulu.plus com.hbo.hbonow com.peacock.peacockfiretv com.tubitv.ott tv.pluto.android com.cbs.ott com.espn.gtv com.foxsports.videogo com.fox.fts.android com.fubo.firetv.screen com.nbcuni.telemundostation.houston.firetv com.amazon.webapps.nbc.telemundo com.univision.android com.adultswim.firetv com.amazon.rialto.cordova.webapp.webapp855cc15add08457a8a1fe62312eab585"
+if pkg_present $STREAM_PKGS_ALL && confirm "Go through the preinstalled streaming apps on this device you don't use?" Y; then
   stream_item "Hulu" com.hulu.plus
   stream_item "Max (HBO)" com.hbo.hbonow
   stream_item "Peacock" com.peacock.peacockfiretv
@@ -624,32 +951,64 @@ require_cmd python3 "Needed to read GitHub's release API; macOS ships it by defa
 echo
 log "${BLD}App installer${RST}"
 
-multiselect "Pick what to install/do:" APP_SEL "1,1,1,0,0,1,1,1,1" \
-  "TizenTube Cobalt — ad-free/SponsorBlock YouTube (Cobalt, reisxd's fork; real TizenTube is Tizen-only)" \
-  "PhairPlay — your AirPlay 2/DLNA receiver" \
-  "Stremio — media center" \
-  "Myspoti — Spotify client for Fire TV/Android TV" \
-  "Apple Music TV — your app" \
-  "NetGuard — no-root, per-app firewall" \
-  "Disable updates — disables the Fire TV system-update checker" \
-  "FreeMyTV — clean, ad-free home screen (built from the local customized source)" \
-  "AerialViews — Apple-TV-style aerial drone video screensaver"
+# add_app_item key label default [pkg...] — leaves this off the menu (one quiet note instead)
+# when a given package is already on the device, rather than asking about it again every run.
+APP_ITEMS=(); APP_KEYS=(); APP_DEFAULTS=()
+add_app_item() {
+  local key="$1" label="$2" def="$3"; shift 3
+  if [ $# -gt 0 ] && pkg_present "$@"; then
+    ok "${label%% —*}: already installed — skipping."
+    return
+  fi
+  APP_KEYS+=("$key"); APP_ITEMS+=("$label"); APP_DEFAULTS+=("$def")
+}
+# is_picked key — true only if that key made it into the menu AND ended up checked (false for
+# anything add_app_item left out as already-done, same as for an unchecked item).
+is_picked() {
+  local k="$1" i
+  for i in "${!APP_KEYS[@]}"; do
+    [ "${APP_KEYS[i]}" = "$k" ] && { [ "${APP_SEL[i]}" = 1 ]; return; }
+  done
+  return 1
+}
+
+add_app_item tizentube "TizenTube Cobalt — ad-free/SponsorBlock YouTube (Cobalt, reisxd's fork; real TizenTube is Tizen-only)" 1 io.gh.reisxd.tizentube.cobalt
+add_app_item phairplay "PhairPlay — your AirPlay 2/DLNA receiver" 1 com.phairplay.firetv
+add_app_item stremio "Stremio — media center" 1 com.stremio.one
+add_app_item myspoti "Myspoti — Spotify client for Fire TV/Android TV" 0 app.myspoti.stable
+add_app_item applemusictv "Apple Music TV — your app" 0 com.applemusicktv
+add_app_item netguard "NetGuard — no-root, per-app firewall" 1 eu.faircode.netguard
+if category_done "$OTA_PACKAGES"; then
+  ok "System-update checker: already disabled — skipping."
+else
+  add_app_item ota "Disable updates — disables the Fire TV system-update checker" 1
+fi
+add_app_item freemytv "FreeMyTV — clean, ad-free home screen (built from the local customized source)" 1 io.freemytv
+add_app_item aerial "AerialViews — Apple-TV-style aerial drone video screensaver" 1 com.neilturner.aerialviews
+
+if [ "${#APP_ITEMS[@]}" -eq 0 ]; then
+  log "Everything in the app installer is already set up — nothing to ask."
+  APP_SEL=()
+else
+  defaults_csv="$(IFS=,; echo "${APP_DEFAULTS[*]}")"
+  multiselect "Pick what to install/do:" APP_SEL "$defaults_csv" "${APP_ITEMS[@]}"
+fi
 
 # Everything that's just a plain APK gets its download started now, in the background, so it's
 # running while we resolve the next URL / build FreeMyTV / ask follow-ups below — adb install
 # still happens one at a time (process_queue, once there's nothing left to ask first).
-if [ "${APP_SEL[0]}" = 1 ]; then
+if is_picked tizentube; then
   cobalt_arch="arm64"; [ "$ARCH" = "armeabi-v7a" ] && cobalt_arch="arm"
   queue_download "TizenTube Cobalt" "$(gh_pick_asset reisxd/TizenTubeCobalt "cobalt-${cobalt_arch}\\.apk$" 0)"
 fi
 
-if [ "${APP_SEL[1]}" = 1 ]; then
+if is_picked phairplay; then
   url="$(gh_pick_asset JObersi10/PhairPlay "[Ff]ire[Tt][Vv].*\\.apk$|firetv.*\\.apk$" 0)"
   [ -z "$url" ] && url="$(gh_pick_asset JObersi10/PhairPlay "firetv.*\\.apk$" 1)"
   queue_download "PhairPlay" "$url"
 fi
 
-if [ "${APP_SEL[2]}" = 1 ]; then
+if is_picked stremio; then
   page="$(curl -fsSL -A 'Mozilla/5.0' https://www.stremio.com/downloads 2>/dev/null)"
   url="$(printf '%s' "$page" | grep -oE "https://dl\.strem\.io/android/v[0-9][^\"' ]*-androidTV/[^\"' ]*${ARCH}\.apk" | sort -V | tail -1)"
   if [ -z "$url" ]; then
@@ -663,31 +1022,31 @@ if [ "${APP_SEL[2]}" = 1 ]; then
   queue_download "Stremio" "$url"
 fi
 
-if [ "${APP_SEL[3]}" = 1 ]; then
+if is_picked myspoti; then
   url="$(gh_pick_asset kota-zo/myspoti "TV\\.apk$" 0)"
   [ -z "$url" ] && url="https://github.com/kota-zo/myspoti/releases/download/v2.4.0/Myspoti-2.4.0-TV.apk"
   queue_download "Myspoti" "$url"
 fi
 
-[ "${APP_SEL[4]}" = 1 ] && queue_download "Apple Music TV" "$(gh_pick_asset JObersi10/apple-music-tv "AM-TV.*\\.apk$|Apple-Music-TV\\.apk$" 0)"
+is_picked applemusictv && queue_download "Apple Music TV" "$(gh_pick_asset JObersi10/apple-music-tv "AM-TV.*\\.apk$|Apple-Music-TV\\.apk$" 0)"
 
-NETGUARD_PICKED="${APP_SEL[5]}"
+NETGUARD_PICKED=0; is_picked netguard && NETGUARD_PICKED=1
 [ "$NETGUARD_PICKED" = 1 ] && queue_download "NetGuard" "$(gh_pick_asset M66B/NetGuard "release\\.apk$" 0)"
 
-AERIAL_PICKED="${APP_SEL[8]}"
+AERIAL_PICKED=0; is_picked aerial && AERIAL_PICKED=1
 [ "$AERIAL_PICKED" = 1 ] && queue_download "AerialViews" "$(gh_pick_asset theothernt/AerialViews "aerial-views.*\\.apk$" 0)"
 
-if [ "${APP_SEL[6]}" = 1 ]; then
+if is_picked ota; then
   disable_pkgs "system update checker" $OTA_PACKAGES
   warn "Note: community reports are mixed on whether this fully blocks OTA installs vs. just the manual"
   warn "check in Settings — treat it as best-effort, and expect to re-run this after any update that slips through."
 fi
 
 INSTALLED_FREEMYTV=0
-if [ "${APP_SEL[7]}" = 1 ] && build_and_install_freemytv; then
+if is_picked freemytv && build_and_install_freemytv; then
   INSTALLED_FREEMYTV=1
   adb -s "$DEVICE" shell am start -n io.freemytv/.SettingsActivity >/dev/null 2>&1
-  if confirm "Also replace Amazon's screensaver with FreeMyTV's (same idea as the Home redirect, just for idle timeout — skip this if you're installing AerialViews, which looks better)?" N; then
+  if confirm "Also replace Amazon's screensaver with FreeMyTV's (same idea as the Home redirect, just for idle timeout — skip this if you'd rather use AerialViews below, which looks better)?" N; then
     saver_class=".Screensaver"
     saver_major="${ANDROID_VER%%.*}"
     case "$saver_major" in
@@ -732,6 +1091,7 @@ INSTALLED_HOME_REDIRECT=0
 if confirm "Actually replace Fire TV's Home-button behavior — build & install a tiny helper that reopens FreeMyTV the instant Amazon's home screen appears?" Y; then
   build_and_install_home_redirect && INSTALLED_HOME_REDIRECT=1
 fi
+configure_button_redirects
 
 ### ---------------------------------------------------------------- summary
 echo
