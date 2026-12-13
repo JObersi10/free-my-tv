@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # universal.sh — one-shot setup for Amazon Fire TV devices (2022+ / Fire OS 7-8):
-#   - debloat via `pm disable-user` (never uninstall, every change is recorded and reversible)
+#   - debloat via `pm disable-user` (reversible: every change is recorded to a restore script)
 #   - optionally disable the Fire TV system-update checker
+#   - optionally uninstall (not just disable) a handful of streaming/social apps on request
 #   - install your chosen apps (TizenTube Cobalt, PhairPlay, Stremio, Myspoti, NetGuard, FreeMyTV)
-#   - optionally build & install a Home-redirect helper so pressing Home reopens FreeMyTV
+#   - optionally build & install a Home-redirect helper so pressing Home reopens FreeMyTV, or
+#     install the third-party Home Redirect app instead (any launcher, Fire OS 7/8)
 #
 # Usage:
 #   ./universal.sh                    interactive run against an already-adb-connected
@@ -11,9 +13,11 @@
 #   TV_HOST=192.168.1.246 ./universal.sh   skip the IP prompt
 #   ./universal.sh --restore          re-enable everything the most recent run disabled
 #
-# Nothing here uninstalls anything. Every `pm disable-user` is logged to a per-run restore
-# script under ~/.firetv-universal/, and re-running universal.sh is the "update checker" —
-# it just re-does the installs/disables against whatever's current.
+# The debloat step above never uninstalls — every `pm disable-user` is logged to a per-run
+# restore script under ~/.firetv-universal/, and re-running universal.sh is the "update checker" —
+# it just re-does the installs/disables against whatever's current. The opt-in app uninstalls and
+# the third-party Home Redirect app (both asked about separately, off by default) are the
+# exceptions: those do run `pm uninstall`, each one only when you confirm it.
 
 set -uo pipefail   # no -e: one failed `pm`/`adb` call should not kill the whole run
 
@@ -715,6 +719,30 @@ build_and_install_home_redirect() {   # build_and_install_home_redirect [replace
   fi
 }
 
+# install_home_redirect_thirdparty — github.com/Home-Redirect/firetv-home-redirect: a separately
+# maintained, more full-featured alternative to the custom helper above. Launcher-agnostic (you
+# pick which installed launcher Home opens — FreeMyTV included, since it registers its own home
+# activity), self-updating, and handles things the custom helper doesn't: VPN-aware instant Home,
+# a "hold Back 10s" escape hatch if the remote gets stuck, and its own Live TV + preset app-button
+# remapping built in (no logcat-keycode hack needed). Per its README's compatibility table, Fire OS
+# 7 is well-tested (Stick 4K Max 1st gen, Stick 3rd gen, Stick Lite, Cube 3rd gen, Fire TV 4-Series
+# — all user-reported Fire OS 7), Fire OS 8 by the developer's own device; it doesn't claim Fire OS
+# 6 or older. Never offered alongside the custom helper above (see the confirm() in MAIN below):
+# both grab Home through the same accessibility-service mechanism, so running both is a fight over
+# "enabled_accessibility_services", not a combination.
+install_home_redirect_thirdparty() {
+  local url
+  log "Installing Home Redirect (github.com/Home-Redirect/firetv-home-redirect) ..."
+  url="$(gh_pick_asset Home-Redirect/firetv-home-redirect "^home-redirect\\.apk$" 0)"
+  install_apk_from_url "Home Redirect (third-party)" "$url" || return 1
+  log "Running its own setup command (grants the permissions its README lists: WRITE_SECURE_SETTINGS,"
+  log "READ_LOGS, SYSTEM_ALERT_WINDOW, the deviceidle whitelist, REQUEST_INSTALL_PACKAGES) ..."
+  adb -s "$DEVICE" shell "content read --uri content://app.homeredirect.tv/setup | sh" >/dev/null 2>&1
+  echo "adb -s \"\$1\" shell \"content read --uri content://app.homeredirect.tv/undo | sh\" >/dev/null 2>&1; adb -s \"\$1\" shell pm uninstall app.homeredirect.tv >/dev/null 2>&1 && echo removed Home Redirect (third-party)" >> "$STATE_FILE"
+  ok "Home Redirect installed and set up. Open it on the TV once — it'll ask which launcher Home should open (pick FreeMyTV, or whatever you're using) and offers Live TV/preset-button remapping from its own settings screen."
+  return 0
+}
+
 # configure_button_redirects — lets the remote's dedicated quick-launch app buttons (Netflix,
 # Prime Video, Disney+, Peacock, ...) open something else instead, or just bounce back to the
 # Home-redirect launcher. Needs HomeRedirectService already installed+enabled (same service,
@@ -942,6 +970,49 @@ if pkg_present $STREAM_PKGS_ALL && confirm "Go through the preinstalled streamin
   stream_item "Fox News web app" com.amazon.rialto.cordova.webapp.webapp855cc15add08457a8a1fe62312eab585
 fi
 
+# uninstall_pkgs — unlike disable_pkgs above, this actually removes the app for the current user
+# (`pm uninstall --user 0`), not just disables it. Not logged to $STATE_FILE: --restore only ever
+# runs `pm enable` (disable_pkgs's job), which can't bring an uninstalled app back — reinstalling
+# from the Amazon Appstore is the only way back. Opt-in, off by default, used only for the handful
+# of apps below that people asked to remove outright rather than just disable.
+uninstall_pkgs() {   # uninstall_pkgs "label" pkg1 [pkg2 ...]
+  local label="$1"; shift
+  local pkg present out
+  for pkg in "$@"; do
+    if is_protected "$pkg"; then
+      warn "skip (protected by universal.sh): $pkg"
+      continue
+    fi
+    present="$(adb -s "$DEVICE" shell pm list packages "$pkg" 2>/dev/null | tr -d '\r')"
+    [ -n "$present" ] || continue
+    out="$(adb -s "$DEVICE" shell pm uninstall --user 0 "$pkg" 2>&1 | tr -d '\r')"
+    if [[ "$out" == *"Success"* ]]; then
+      echo "   uninstalled  $pkg   # $label"
+    else
+      warn "could not uninstall $pkg (protected by Fire OS, or needs root): $out"
+    fi
+  done
+}
+
+uninstall_item() {   # uninstall_item "label" pkg1 [pkg2 ...]
+  local label="$1"; shift
+  pkg_present "$@" || return 0
+  confirm "  Uninstall $label? (removed outright, not just disabled — reinstall from the Appstore if you change your mind)" N && uninstall_pkgs "$label" "$@"
+}
+
+UNINSTALL_PKGS_ALL="com.amazon.avod.thirdpartyclient com.disney.disneyplus com.instagram.android com.microsoft.xcloud com.amazon.luna com.netflix.ninja"
+if pkg_present $UNINSTALL_PKGS_ALL; then
+  echo
+  if confirm "Go through streaming/social apps you'd rather uninstall outright than just disable (Prime Video, Disney+, Instagram, Xbox, Luna, Netflix)?" N; then
+    uninstall_item "Prime Video" com.amazon.avod.thirdpartyclient
+    uninstall_item "Disney+" com.disney.disneyplus
+    uninstall_item "Instagram" com.instagram.android
+    uninstall_item "Xbox" com.microsoft.xcloud
+    uninstall_item "Luna" com.amazon.luna
+    uninstall_item "Netflix" com.netflix.ninja
+  fi
+fi
+
 echo
 log "Debloat done — $DISABLED_COUNT package(s) newly disabled this run."
 
@@ -1088,10 +1159,31 @@ fi
 HAS_FREEMYTV="$(adb -s "$DEVICE" shell pm list packages io.freemytv 2>/dev/null | tr -d '\r')"
 [ -z "$HAS_FREEMYTV" ] && warn "FreeMyTV isn't installed — the helper below would fall back to its own plain screen instead of FreeMyTV."
 INSTALLED_HOME_REDIRECT=0
+INSTALLED_HOME_REDIRECT_3P=0
 if confirm "Actually replace Fire TV's Home-button behavior — build & install a tiny helper that reopens FreeMyTV the instant Amazon's home screen appears?" Y; then
   build_and_install_home_redirect && INSTALLED_HOME_REDIRECT=1
+elif confirm "Use Home Redirect instead (github.com/Home-Redirect/firetv-home-redirect) — a more full-featured third-party alternative: any launcher, self-updating, and it remaps the Live TV + preset app buttons itself. Tested working on Fire OS 7 and 8." N; then
+  install_home_redirect_thirdparty && INSTALLED_HOME_REDIRECT_3P=1
 fi
-configure_button_redirects
+if [ "$INSTALLED_HOME_REDIRECT_3P" = 1 ]; then
+  log "Skipping this script's own app-button remapping below — Home Redirect remaps the Live TV and"
+  log "preset app buttons itself (open it on the TV to set that up)."
+else
+  configure_button_redirects
+fi
+
+### ---------------------------------------------------------------- local cache cleanup
+# --restore only ever reads the single newest restore-*.sh (`ls -t ... | head -1`, in the
+# --restore block above), so older ones in $STATE_DIR are pure buildup on this Mac with no further
+# use. Keep the newest few as a safety margin (in case this run's own restore is ever needed
+# alongside the one before it) and clear the rest.
+KEEP_RESTORE_FILES=5
+old_restores=()
+while IFS= read -r f; do old_restores+=("$f"); done < <(ls -t "$STATE_DIR"/restore-*.sh 2>/dev/null | tail -n "+$((KEEP_RESTORE_FILES + 1))")
+if [ "${#old_restores[@]}" -gt 0 ]; then
+  rm -f "${old_restores[@]}"
+  ok "Cleared ${#old_restores[@]} old restore file(s) from $STATE_DIR (kept the newest $KEEP_RESTORE_FILES)."
+fi
 
 ### ---------------------------------------------------------------- summary
 echo
@@ -1099,7 +1191,7 @@ box "Setup complete"
 echo "  Restore script: $STATE_FILE"
 echo "  Undo this run's disables with:  ./universal.sh --restore"
 
-if [ "$INSTALLED_FREEMYTV" = 1 ] && [ "$INSTALLED_HOME_REDIRECT" != 1 ]; then
+if [ "$INSTALLED_FREEMYTV" = 1 ] && [ "$INSTALLED_HOME_REDIRECT" != 1 ] && [ "$INSTALLED_HOME_REDIRECT_3P" != 1 ]; then
   echo
   warn "FreeMyTV: its Settings screen should now be open on the TV. Fire OS always keeps Amazon's"
   warn "launcher bound to the physical Home button (no app can replace that) — FreeMyTV instead"
@@ -1114,6 +1206,14 @@ if [ "$INSTALLED_HOME_REDIRECT" = 1 ]; then
   ok "well under a second). To go back to Amazon's real home screen at any point, either uninstall"
   ok "the helper (./universal.sh --restore undoes this run, including it) or turn off accessibility"
   ok "services for it in Settings > Accessibility on the TV."
+fi
+if [ "$INSTALLED_HOME_REDIRECT_3P" = 1 ]; then
+  echo
+  ok "Home Redirect (third-party) is installed. Open it on the TV once to pick which launcher Home"
+  ok "should open and to set up Instant Home (needs the two on-TV prompts its own setup walks through)."
+  ok "If the remote ever gets stuck, hold Back for 10s to release it and turn the redirect off; redo"
+  ok "that from inside the app. ./universal.sh --restore undoes this run (runs its own 'Undo setup'"
+  ok "step, then uninstalls it)."
 fi
 if [ "$INSTALLED_NETGUARD" = 1 ]; then
   warn "NetGuard: if the VPN permission wasn't pre-granted above, accept the one-time 'VPN connection"
