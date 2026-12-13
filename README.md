@@ -301,6 +301,30 @@ Free My TV runs on Google TV and Android TV: TCL, Sony, Hisense, Philips, Xiaomi
 | Apps on the shelf | `SHELF` in [`HomeApps.java`](app/src/io/freemytv/HomeApps.java) |
 | Your brand's live TV app | `LIVE_TV_APPS` in the same file |
 
+## Fire TV setup script
+
+On Fire TV, [`universal.sh`](universal.sh) debloats the device (reversibly — every change can be
+undone), installs a handful of extra apps (TizenTube, PhairPlay, Stremio, NetGuard, Free My TV
+itself...), and wires up the Home button and the remote's dedicated quick-launch buttons
+(Netflix/Prime Video/Disney+/Peacock/**Live TV**/etc. — whichever ones your remote actually has;
+not every remote has all of them, Live TV included) to open Free My TV instead.
+
+**Mac/Linux**, or Windows via Git Bash/WSL:
+```bash
+./universal.sh              # interactive, prompts for the TV's IP
+./universal.sh --restore    # undo everything the most recent run disabled/installed
+```
+
+**Windows**, with no Git Bash/WSL needed, use the PowerShell port, [`universal.ps1`](universal.ps1)
+(same menu, same `--restore` undo, as `-Restore`):
+```powershell
+winget install Google.PlatformTools         # adb, if you don't already have it
+cd $env:USERPROFILE\Downloads               # wherever universal.ps1 is
+Unblock-File .\universal.ps1                # clears the "downloaded from the internet" flag
+powershell -ExecutionPolicy Bypass -File .\universal.ps1
+```
+(`-ExecutionPolicy Bypass` only applies to this one run, not your system's policy.)
+
 ## Make it yours
 
 It's your code, and Claude Code finds its way around it. Try:

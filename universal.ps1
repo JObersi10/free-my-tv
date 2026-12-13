@@ -500,7 +500,7 @@ function Install-HomeRedirectThirdParty {
 function Set-ButtonRedirects {
     param([int]$InstalledHomeRedirect)
     Write-Host ""
-    if (-not (Confirm-Action "Remap the remote's dedicated app-launch buttons (Netflix/Prime Video/Disney+/Peacock/etc.) to open something else, or turn them off?" 'N')) { return }
+    if (-not (Confirm-Action "Remap the remote's dedicated app-launch buttons (Netflix/Prime Video/Disney+/Peacock/Live TV/etc. -- whichever ones your remote actually has, not every remote has all of them) to open something else, or turn them off?" 'N')) { return }
     Write-Info "When a remapped button's app is actually installed, a brief on-screen notice shows for about 2s"
     Write-Info "before the redirect -- press Enter/center on the remote to skip it right away. Buttons whose app"
     Write-Info "isn't installed redirect silently (there's no app window to name)."
@@ -509,6 +509,20 @@ function Set-ButtonRedirects {
         Write-Info "This needs the same small Home-redirect helper app (just the Home button itself stays alone,"
         Write-Info "since you said no to replacing it -- only the app-button remapping below uses it)."
         if (-not (Build-AndInstallHomeRedirect -ReplaceHome 0)) { Write-Err2 "Couldn't install it -- skipping button remapping."; return }
+    }
+
+    # Live TV's button works through the same generic "press it, see what opens" detection loop
+    # below as any other quick-launch button -- but com.amazon.tv.livetv is in the "bloat" debloat
+    # category above, so an already-debloated device has it disabled, and a disabled app opens
+    # nothing to detect. Catch that case and offer the one-call fix instead of making the person
+    # retrace which earlier menu did it.
+    if ((Test-PkgPresent @('com.amazon.tv.livetv')) -and (Test-PkgDisabled 'com.amazon.tv.livetv')) {
+        Write-Warn2 "Your remote may have a dedicated Live TV button -- it's currently disabled (from the debloat"
+        Write-Warn2 "menu above), so pressing it won't open anything to detect. Skip this if your remote has no"
+        Write-Warn2 "Live TV button, or you don't want it back."
+        if (Confirm-Action "Re-enable Live TV (com.amazon.tv.livetv) so its button can be detected and remapped below?" 'Y') {
+            & adb -s $Device shell pm enable com.amazon.tv.livetv | Out-Null
+        }
     }
 
     Write-Info "Fetching the apps actually installed on this TV ..."

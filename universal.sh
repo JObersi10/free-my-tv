@@ -757,7 +757,7 @@ install_home_redirect_thirdparty() {
 # foreground app) and offers only apps actually installed on THIS TV as redirect targets.
 configure_button_redirects() {
   echo
-  confirm "Remap the remote's dedicated app-launch buttons (Netflix/Prime Video/Disney+/Peacock/etc.) to open something else, or turn them off?" N || return 0
+  confirm "Remap the remote's dedicated app-launch buttons (Netflix/Prime Video/Disney+/Peacock/Live TV/etc. — whichever ones your remote actually has, not every remote has all of them) to open something else, or turn them off?" N || return 0
   log "When a remapped button's app is actually installed, a brief on-screen notice (e.g. \"Netflix ->"
   log "Disney+\") shows for about 2s before the redirect — press Enter/center on the remote to skip it"
   log "right away. Buttons whose app isn't installed redirect silently (there's no app window to name)."
@@ -766,6 +766,20 @@ configure_button_redirects() {
     log "This needs the same small Home-redirect helper app (just the Home button itself stays alone,"
     log "since you said no to replacing it — only the app-button remapping below uses it)."
     build_and_install_home_redirect 0 || { err "Couldn't install it — skipping button remapping."; return 1; }
+  fi
+
+  # Live TV's button works through the same generic "press it, see what opens" detection loop
+  # below as any other quick-launch button — but com.amazon.tv.livetv is one of the "bloat"
+  # category's packages above, so a device that was already debloated has it disabled, and a
+  # disabled app opens nothing to detect. Catch that specific case and offer to undo it, since the
+  # fix is just one adb call, rather than make the person retrace which earlier menu did it.
+  if pkg_present com.amazon.tv.livetv && pkg_disabled com.amazon.tv.livetv; then
+    warn "Your remote may have a dedicated Live TV button — it's currently disabled (from the debloat"
+    warn "menu above), so pressing it won't open anything to detect. Skip this if your remote has no"
+    warn "Live TV button, or you don't want it back."
+    if confirm "Re-enable Live TV (com.amazon.tv.livetv) so its button can be detected and remapped below?" Y; then
+      adb -s "$DEVICE" shell pm enable com.amazon.tv.livetv >/dev/null 2>&1
+    fi
   fi
 
   log "Fetching the apps actually installed on this TV ..."
