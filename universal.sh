@@ -842,8 +842,17 @@ configure_button_redirects() {
       detected+=("$pkg")
       continue
     fi
-    if [ "$pkg" = "com.amazon.tv.launcher" ] || [ "$pkg" = "io.freemytv" ] || [ "$pkg" = "com.gathin.tvhome" ]; then
-      warn "That opened $pkg (the launcher itself) — that's not a quick-launch app button, skipping it."
+    if [ "$pkg" = "com.amazon.tv.launcher" ]; then
+      warn "That opened Amazon's own home screen, not a separate app — can't remap this one via"
+      warn "window-watching, skipping it. (On some Fire OS 8 devices the Live TV button does exactly"
+      warn "this instead of opening a distinct Live TV app — confirmed by"
+      warn "github.com/toolicious/home-on-fire's own compatibility notes: 'A button that only opens"
+      warn "Amazon home ... can't be mapped.' If com.amazon.tv.livetv opens as its own app on your"
+      warn "device instead, press that button again and it'll be detected normally below.)"
+      continue
+    fi
+    if [ "$pkg" = "io.freemytv" ] || [ "$pkg" = "com.gathin.tvhome" ]; then
+      warn "That opened $pkg (your own launcher/helper) — that's not a quick-launch app button, skipping it."
       continue
     fi
     dup=0
