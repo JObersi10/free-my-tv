@@ -844,11 +844,15 @@ configure_button_redirects() {
     fi
     if [ "$pkg" = "com.amazon.tv.launcher" ]; then
       warn "That opened Amazon's own home screen, not a separate app — can't remap this one via"
-      warn "window-watching, skipping it. (On some Fire OS 8 devices the Live TV button does exactly"
-      warn "this instead of opening a distinct Live TV app — confirmed by"
-      warn "github.com/toolicious/home-on-fire's own compatibility notes: 'A button that only opens"
-      warn "Amazon home ... can't be mapped.' If com.amazon.tv.livetv opens as its own app on your"
-      warn "device instead, press that button again and it'll be detected normally below.)"
+      warn "window-watching, skipping it. Two different things cause this, in order of likelihood:"
+      warn "  1. Live TV (com.amazon.tv.livetv) is disabled — the actual root cause in a real report"
+      warn "     (github.com/toolicious/home-on-fire/issues/12). If you declined re-enabling it above,"
+      warn "     go back and do that, then try this button again."
+      warn "  2. Rarer: some Fire OS 8 'tab bar' home screens route Live TV to a highlighted tab inside"
+      warn "     the launcher itself (distinguishable only by which nav tab has accessibility focus, not"
+      warn "     by package) instead of opening a separate window at all — still unconfirmed and"
+      warn "     unresolved even upstream as of github.com/toolicious/home-on-fire/issues/10, so this"
+      warn "     isn't handled here."
       continue
     fi
     if [ "$pkg" = "io.freemytv" ] || [ "$pkg" = "com.gathin.tvhome" ]; then

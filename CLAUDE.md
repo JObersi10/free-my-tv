@@ -516,17 +516,28 @@ entries; its system pieces are in `PROTECTED`. USB debugging opens ADB on 5555 t
   (`AMAZON_APPSTORE` + an 8s push-back window), not by the keycode watcher itself.
   Window-watch also can't catch a button that opens Amazon's own home screen directly instead of a
   separate app window - there's no distinct package to match by, since `com.amazon.tv.launcher` is
-  exactly what pressing the Home button itself opens too. On some Fire OS 8 devices the **Live TV**
-  button does this instead of opening a distinct Live TV app, confirmed independently by
-  `github.com/toolicious/home-on-fire`'s own compatibility notes (its "Map custom buttons" feature,
-  a closer analog to this one since it also detects app-opening buttons by their window): "A button
-  that only opens Amazon home (some Fire OS 8 Live TV buttons) can't be mapped, and the app says
-  so." `universal.sh`'s detection loop recognizes this case by name (`com.amazon.tv.launcher`
-  pressed from a quick-launch button) and says so instead of silently treating it as a duplicate of
-  the Home button or a generic "nothing detected." Where the device's Live TV button instead opens
-  `com.amazon.tv.livetv` as its own app (the common case, and also one of the `bloat` debloat
-  category's packages, so an already-debloated device needs it re-enabled first to be detectable at
-  all - the script offers that on the spot), it's remappable the ordinary way.
+  exactly what pressing the Home button itself opens too. Two different things can cause a **Live
+  TV** button to land here instead of opening a distinct Live TV app, per
+  `github.com/toolicious/home-on-fire/issues/10` (a closer analog to this feature than most, since
+  it also detects app-opening buttons by their window) and `.../issues/12`:
+  1. `com.amazon.tv.livetv` is disabled - confirmed as the actual root cause in issues/12's real
+     report (a debloated device whose button opened the launcher; re-enabling the package fixed it).
+     This is also one of the `bloat` debloat category's packages, so an already-debloated device
+     needs it re-enabled first to even be detectable - the script offers that on the spot, before
+     the detection loop runs.
+  2. Rarer, and still unresolved even upstream as of issues/10 (still gathering 5-round test data
+     as of that issue, no shipped fix): some Fire OS 8 "tab bar" home screens route Live TV to a
+     highlighted nav tab inside the launcher itself - distinguishable only by which tab has
+     accessibility focus (`nav-tab-movies_and_tv_guide_tab` vs `..._home_tab`), not by package, and
+     with no separate window ever opening at all. Not handled here: it would need reading the
+     accessibility-focused node (`uiautomator dump` or similar) in `universal.sh`'s one-time
+     detection step, AND extending `HomeRedirectService`'s runtime watch beyond
+     `TYPE_WINDOW_STATE_CHANGED` to a focus/content-changed event for this one case specifically -
+     a real feature to build if this ever gets confirmed reliable upstream, not a quick fix.
+  `universal.sh`'s detection loop recognizes `com.amazon.tv.launcher` pressed from a quick-launch
+  button and names both causes (in likelihood order) instead of a generic "that's the launcher,
+  skipping" message. Where Live TV instead opens `com.amazon.tv.livetv` as its own app (the common
+  case once it's enabled), it's remappable the ordinary way.
 - Recent Apps (`RecentApps`, over a 96×54 `ScreenBlur` copy of the window) is off by default: *Home Settings* →
   *Recent Apps* (`Prefs.recents()`: `off`, `drawer`, `home`) adds the drawer shortcut and the app-switch key, and `home`
   also two Home presses within 700 ms (`HomeActivity.onNewIntent`; not offered on Xiaomi TVs, whose remote sends one
