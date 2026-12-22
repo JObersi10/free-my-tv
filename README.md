@@ -316,6 +316,8 @@ that needs no extra tools installed first on plain Windows.
 
 **Mac/Linux**, or Windows via Git Bash/WSL — [`universal.sh`](universal.sh):
 ```bash
+curl -fsSL -o universal.sh https://raw.githubusercontent.com/JObersi10/free-my-tv/main/universal.sh
+chmod +x universal.sh
 ./universal.sh              # interactive, prompts for the TV's IP
 ./universal.sh --restore    # undo everything the most recent run disabled/installed
 ```
@@ -324,7 +326,7 @@ that needs no extra tools installed first on plain Windows.
 (same menu, same `--restore` undo, as `-Restore`):
 ```powershell
 winget install Google.PlatformTools         # adb, if you don't already have it
-cd $env:USERPROFILE\Downloads               # wherever universal.ps1 is
+Invoke-WebRequest -Uri https://raw.githubusercontent.com/JObersi10/free-my-tv/main/universal.ps1 -OutFile universal.ps1
 Unblock-File .\universal.ps1                # clears the "downloaded from the internet" flag
 powershell -ExecutionPolicy Bypass -File .\universal.ps1
 ```
