@@ -38,6 +38,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.os.UserHandle;
 import android.os.storage.StorageManager;
+import android.provider.Settings;
 import android.os.storage.StorageVolume;
 import android.text.Layout;
 import android.text.StaticLayout;
@@ -205,7 +206,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     // Holding OK on a card: a small menu (hide it, open the app, cancel) on its own layer, drawn only while it shows.
     private static final float MENU_W = 720, MENU_PAD = 44, MENU_INSET = 16, MENU_ROW = 76, MENU_STEP = 80, MENU_R = 36;
     private final Spring menu = new Spring(0.26f, 0.86f, 0), menuPick = new Spring(0.22f, 0.9f, 0);
-    private final String[] menuOptions = new String[3];
+    private String[] menuOptions = new String[3];
+    // The same centered menu, repurposed for the Bluetooth top button: devices (reconnectable without closing
+    // the menu) plus a "Bluetooth settings" row, instead of the Continue Watching card's three fixed choices.
+    private boolean menuBluetooth;
+    private List<HomeApps.Item> menuBtItems = new ArrayList<>();
     private final RectF menuPanel = new RectF();
     private final Set<String> hiddenNow = new HashSet<>();   // hidden this session (a reload already under way may not know)
     private boolean menuOpen;
@@ -619,6 +624,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         connectivity = (ConnectivityManager) a.getSystemService(Context.CONNECTIVITY_SERVICE);
         BluetoothManager bm = (BluetoothManager) a.getSystemService(Context.BLUETOOTH_SERVICE);
         bluetooth = bm == null ? null : bm.getAdapter();
+        Bluetooth.bind(a);   // starts binding the profile proxies now, so they're ready by the time the Bluetooth button is pressed
         launcherApps = (LauncherApps) a.getSystemService(Context.LAUNCHER_APPS_SERVICE);
         try {
             if (launcherApps != null) launcherApps.registerCallback(packages, handler);
@@ -2133,6 +2139,24 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         homeChanged();   // a light shows its new state at once
     }
 
+    /** The Wi-Fi top button: the system's own Wi-Fi panel (API 26+), a floating dialog that Back dismisses
+     * back to this screen, with its own network list, connect and a settings shortcut built in. Fire OS's
+     * Settings doesn't implement the panel slice at all: it shows a placeholder ("CTS Subtype 1 Test
+     * string") instead of the network list, so there the plain Wi-Fi settings screen is used directly. */
+    private void openWifiPanel() {
+        Intent intent = Build.VERSION.SDK_INT >= 26 && !HomeMode.AMAZON ? new Intent(Settings.Panel.ACTION_WIFI)
+                : new Intent(Settings.ACTION_WIFI_SETTINGS);
+        try {
+            activity.startActivity(intent);
+        } catch (ActivityNotFoundException e) {
+            try {
+                activity.startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS));
+            } catch (ActivityNotFoundException ignored) {
+                showToast(Ui.tr("Couldn't open Wi-Fi settings."));
+            }
+        }
+    }
+
     /** Color for the drawer's text and symbols: dark by day, white at night. */
     private int drawerInk(float alpha) {
         return Ui.alpha(tone(L_INK, 0xFFFFFFFF), alpha);
@@ -3305,6 +3329,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             openSheet();
             return;
         }
+        if (it.kind == HomeApps.WIFI) {
+            openWifiPanel();
+            return;
+        }
         if (it.kind == HomeApps.INPUTS) {
             openDrawer();
             for (int i = 0; i < drawerItems.size(); i++) {
@@ -3314,6 +3342,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 }
             }
             retarget(false);
+            return;
+        }
+        if (it.kind == HomeApps.BLUETOOTH) {
+            showBluetoothMenu();
             return;
         }
         boolean opened = HomeApps.open(activity, it, this, Math.round(r.left), Math.round(r.top),
@@ -4315,12 +4347,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     /** The focused card's menu (held OK, or TalkBack's long click). */
     private void showMenu() {
         if (menuOpen || !canHold() || menuTitlePaint == null) return;
+        menuBluetooth = false;
         menuItem = watching.get(watchIndex);
         float width = (MENU_W - 2 * MENU_PAD) * k;
         String title = menuItem.title + (menuItem.episode != null ? " · " + menuItem.episode : "");
         menuTitle = TextUtils.ellipsize(title, new TextPaint(menuTitlePaint), width, TextUtils.TruncateAt.END).toString();
         menuSub = menuItem.app == null ? "" : TextUtils.ellipsize(menuItem.app, new TextPaint(menuSubPaint), width,
                 TextUtils.TruncateAt.END).toString();
+        menuOptions = new String[3];
         menuOptions[0] = Ui.tr("Hide from Continue Watching");
         menuOptions[1] = Ui.tr("Open the app");
         menuOptions[2] = Ui.tr("Cancel");
@@ -4336,9 +4370,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         spoken.focusMoved();
     }
 
-    /** The panel, centered on the screen: title, the app's name (if known) and the three options. */
+    /** The panel, centered on the screen: title, the app's name (if known) and the options (menuOptions.length). */
     private void layoutMenu() {
-        float rows = (MENU_PAD + 34 + (menuSub.isEmpty() ? 0 : 38) + 32 + 2 * MENU_STEP + MENU_ROW + MENU_INSET) * k;
+        float rows = (MENU_PAD + 34 + (menuSub.isEmpty() ? 0 : 38) + 32
+                + (menuOptions.length - 1) * MENU_STEP + MENU_ROW + MENU_INSET) * k;
         float left = (w - MENU_W * k) / 2, top = (h - rows) / 2;
         menuPanel.set(left, top, left + MENU_W * k, top + rows);
         menuOptionsTop = top + (MENU_PAD + 34 + (menuSub.isEmpty() ? 0 : 38) + 32) * k;
@@ -4413,6 +4448,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     private void pickMenu() {
+        if (menuBluetooth) {
+            pickBluetoothMenu();
+            return;
+        }
         WatchNext.Item it = menuItem;
         int choice = menuIndex;
         closeMenu(false);
@@ -4427,6 +4466,81 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         } else {
             click.move();
         }
+    }
+
+    /** The Bluetooth top button: its own small centered menu (not the bottom drawer) — paired devices, with a
+     * "Bluetooth settings" row at the end. Picking a device connects it and the menu stays open (the dot-style
+     * label updates once the link settles); only the settings row, or Back, leaves the menu. */
+    private void showBluetoothMenu() {
+        if (menuOpen || menuTitlePaint == null) return;
+        List<HomeApps.Item> items = Bluetooth.items(getContext());
+        if (items.isEmpty()) {
+            showToast(Ui.tr("No Bluetooth on this TV."));
+            return;
+        }
+        menuBtItems = items;
+        menuBluetooth = true;
+        menuOptions = new String[items.size()];
+        for (int i = 0; i < items.size(); i++) menuOptions[i] = bluetoothRowLabel(items.get(i));
+        menuItem = null;
+        menuTitle = Ui.tr("light|Bluetooth");
+        menuSub = "";
+        layoutMenu();
+        menuOpen = true;
+        menuIndex = 0;
+        menuPick.snap(0);
+        menu.target = 1;
+        menuLayer.setVisibility(VISIBLE);
+        menuLayer.invalidate();
+        wake();
+        click.open();
+        spoken.focusMoved();
+    }
+
+    private String bluetoothRowLabel(HomeApps.Item it) {
+        return it.kind == HomeApps.BLUETOOTH_DEVICE && it.connected
+                ? it.label + "  \u2022  " + Ui.tr("Connected") : it.label;
+    }
+
+    private void pickBluetoothMenu() {
+        if (menuIndex >= menuBtItems.size()) {
+            closeMenu(false);
+            return;
+        }
+        HomeApps.Item it = menuBtItems.get(menuIndex);
+        if (it.kind != HomeApps.BLUETOOTH_DEVICE) {   // the "Bluetooth settings" row: leaves the menu
+            closeMenu(false);
+            click.open();
+            if (!HomeApps.open(activity, it, (android.os.Bundle) null)) {
+                showToast(Ui.trf("Couldn't open {app}.", "app", it.label));
+            }
+            return;
+        }
+        if (it.pkg == null) {   // a status row ("Bluetooth is off" / "No paired devices"): nothing to act on
+            click.move();
+            return;
+        }
+        click.open();
+        final int index = menuIndex;
+        final boolean wantConnect = !it.connected;
+        Bluetooth.toggle(it,
+                ok -> {   // right away: a toast either way, same as any other action here
+                    if (!menuBluetooth || index >= menuBtItems.size() || menuBtItems.get(index) != it) return;
+                    if (ok) {
+                        showToast(wantConnect ? Ui.trf("Connecting {device}.", "device", it.label)
+                                : Ui.trf("Disconnecting {device}.", "device", it.label));
+                    } else {
+                        showToast(wantConnect ? Ui.trf("Couldn't connect {device}.", "device", it.label)
+                                : Ui.trf("Couldn't disconnect {device}.", "device", it.label));
+                    }
+                },
+                nowConnected -> {   // a couple of seconds later: the dot, once the real link has settled
+                    if (!menuBluetooth || index >= menuBtItems.size() || menuBtItems.get(index) != it) return;
+                    it.connected = nowConnected;
+                    menuOptions[index] = bluetoothRowLabel(it);
+                    menuLayer.invalidate();
+                    wake();
+                });
     }
 
     /** Remembered (Settings > Home Settings shows it again) and taken off the row now; the focus stays in place. */
@@ -4482,7 +4596,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         for (int i = 0; i < menuOptions.length; i++) {
             menuRow(i, tmp);
             float f = Ui.clamp(1 - Math.abs(pick - i));
-            int base = i == 0 ? tone(0xFFD70015, 0xFFFF6961) : ink;   // hiding is the destructive one: red
+            int base = i == 0 && !menuBluetooth ? tone(0xFFD70015, 0xFFFF6961) : ink;   // hiding is the destructive one: red
             menuOptionPaint.setColor(Ui.alpha(blend(base, onPill, f), a));
             c.drawText(menuOptions[i], tmp.left + 28 * k, tmp.centerY() + Ui.halfCap(menuOptionPaint), menuOptionPaint);
         }

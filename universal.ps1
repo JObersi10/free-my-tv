@@ -23,7 +23,7 @@ Differences from universal.sh (Windows has no bash, so a few things are simplifi
     script always installs FreeMyTV from the fork's dev-release APK, or the generic upstream
     release if that's unreachable. For a local build with your own config.properties, use Git
     Bash or WSL and run build.sh directly, same as before.
-  - The Home-redirect helper (home-redirect/launcher, a plain Gradle Android project) CAN still
+  - The Home-redirect helper (extras/home-redirect, a plain Gradle Android project) CAN still
     be built locally here with gradlew.bat if you have a JDK + Android SDK, same as the fork's
     dev release being tried first either way.
   - The arrow-key checkbox app picker becomes a numbered toggle list (type numbers to flip them,
@@ -215,8 +215,9 @@ function Get-DeviceInfo {
             Write-Warn2 "Fire OS $FireOs detected -- this script targets 2022-and-up Fire TV devices (Fire OS 7/8)."
             Write-Warn2 "Older Fire OS may refuse 'pm disable-user' outright (needs 'pm hide' + root instead),"
             Write-Warn2 "and some package names below may not exist on it."
-            Write-Warn2 "Note: the Home-redirect helper (Home button -> FreeMyTV) is NOT supported on Fire OS 6"
-            Write-Warn2 "and won't be -- Fire OS 6's AccessibilityManagerService blocks it at the platform level."
+            Write-Warn2 "Note: the Home-redirect helper (Home button -> FreeMyTV) on Fire OS 6 uses a different,"
+            Write-Warn2 "newer, less-tested mechanism (accessibility services never start there at all) --"
+            Write-Warn2 "just the Home button, not the quick-app remote buttons."
             if (-not (Confirm-Action "Continue anyway?" 'N')) { Write-Err2 "Aborted."; exit 1 }
         }
     }
@@ -416,11 +417,11 @@ function Build-FreeMyTV {
 
 function Build-AndInstallHomeRedirect {
     param([int]$ReplaceHome = 1)
-    $launcherDir = Join-Path $ScriptDir 'home-redirect\launcher'
+    $launcherDir = Join-Path $ScriptDir 'extras\home-redirect'
     if ($FireOsMajor -match '^\d+$' -and [int]$FireOsMajor -lt 7) {
-        Write-Err2 "Not supported on Fire OS 6 and won't be -- its AccessibilityManagerService blocks the Home"
-        Write-Err2 "redirect at the platform level. Skipping; open FreeMyTV manually instead."
-        return $false
+        Write-Warn2 "Fire OS 6: using the newer, less-tested fallback (HomeWatcherService) -- its own"
+        Write-Warn2 "accessibility service never starts there at all. Just the Home button, not the"
+        Write-Warn2 "quick-app remote buttons or the keycode watcher below."
     }
     $apk = Join-Path $launcherDir 'app\build\outputs\apk\debug\app-debug.apk'
     Write-Info "Trying the fork's dev release (github.com/JObersi10/free-my-tv) first ..."
@@ -441,13 +442,13 @@ function Build-AndInstallHomeRedirect {
                 Pop-Location
                 if (-not $buildOk) { Write-Err2 "Build failed -- see Gradle's output above."; return $false }
             } elseif (Test-Path $apk) {
-                Write-Warn2 "No local JDK/SDK either -- installing the app-debug.apk already sitting in home-redirect\launcher\ instead. That's whatever was last built there; it may predate recent fixes."
+                Write-Warn2 "No local JDK/SDK either -- installing the app-debug.apk already sitting in extras\home-redirect\ instead. That's whatever was last built there; it may predate recent fixes."
             } else {
                 Write-Err2 "No dev release reachable, no local JDK/SDK, and no app-debug.apk already built locally -- skipping the Home-redirect helper."
                 return $false
             }
         } else {
-            Write-Err2 "home-redirect\launcher not found next to universal.ps1 -- skipping."
+            Write-Err2 "extras\home-redirect not found next to universal.ps1 -- skipping."
             return $false
         }
     }
@@ -829,6 +830,9 @@ if (Confirm-Action "Actually replace Fire TV's Home-button behavior -- install a
 if ($InstalledHomeRedirect3P -eq 1) {
     Write-Info "Skipping this script's own app-button remapping below -- Home Redirect remaps the Live TV and"
     Write-Info "preset app buttons itself (open it on the TV to set that up)."
+} elseif ($InstalledHomeRedirect -eq 1 -and $FireOsMajor -match '^\d+$' -and [int]$FireOsMajor -lt 7) {
+    Write-Info "Skipping this script's own app-button remapping below -- it's built on the same accessibility"
+    Write-Info "service as the Home redirect, which doesn't run on Fire OS 6 (Home-only fallback above)."
 } else {
     Set-ButtonRedirects -InstalledHomeRedirect $InstalledHomeRedirect
 }

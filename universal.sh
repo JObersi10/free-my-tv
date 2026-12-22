@@ -276,12 +276,15 @@ detect_device() {
            # rejects enabled_accessibility_services writes no matter what's granted, even right after a
            # reboot. Independently confirmed by github.com/toolicious/home-on-fire (a well-tested,
            # purpose-built third-party tool using the same technique) listing Fire OS 6 and older as
-           # "Not supported — tested ... and the redirect does not work there." Not expected to ever be
-           # fixable without root, so the Home-redirect helper below refuses outright on Fire OS 6.
-           warn "Note: the Home-redirect helper (Home button -> FreeMyTV) is NOT supported on Fire OS 6"
-           warn "and won't be — Fire OS 6's AccessibilityManagerService blocks it at the platform level,"
-           warn "confirmed independently by github.com/toolicious/home-on-fire. Debloat and app installs"
-           warn "below still work fine; you'll just open FreeMyTV manually instead of via the Home button."
+           # "Not supported — tested ... and the redirect does not work there." The Home-redirect helper
+           # below now works around it on a different mechanism entirely (a plain Service tailing the
+           # system event log instead of an accessibility service, after github.com/dyascj/FireFrame's
+           # own fix for the same wall), but that path is new and unverified on real Fire OS 6 hardware,
+           # and is narrower than Fire OS 7/8's: no quick-app-button or keycode-based redirects there yet.
+           warn "Note: the Home-redirect helper (Home button -> FreeMyTV) on Fire OS 6 uses a different,"
+           warn "newer, less-tested mechanism (accessibility services never start there at all, confirmed"
+           warn "independently by github.com/toolicious/home-on-fire) — just the Home button, not the"
+           warn "quick-app remote buttons. Debloat and app installs below work the same either way."
            confirm "Continue anyway?" N || { err "Aborted."; exit 1; }
          fi ;;
     esac
@@ -567,7 +570,7 @@ install_local_apk() {   # install_local_apk "label" "/path/to/file.apk"
 # Fire OS hardcodes the physical Home button to Amazon's launcher — no app can become the real
 # default home. The actual trick (same one fire-tv-cleanup's launcher uses): a tiny accessibility
 # service watches for Amazon's home screen coming to the foreground and instantly reopens a chosen
-# app instead. This builds that helper locally from the vendored project in home-redirect/launcher
+# app instead. This builds that helper locally from the vendored project in extras/home-redirect
 # (patched to redirect into FreeMyTV) and installs + enables it over adb — no manual taps needed.
 ensure_build_tools() {
   local d jh="" sdk=""
@@ -655,15 +658,15 @@ build_and_install_freemytv() {
 
 build_and_install_home_redirect() {   # build_and_install_home_redirect [replace_home=1]
   local replace_home="${1:-1}"
-  local launcher_dir="$SCRIPT_DIR/home-redirect/launcher" apk url
+  local launcher_dir="$SCRIPT_DIR/extras/home-redirect" apk url
   if [ -n "$FIREOS_MAJOR" ] && [ "$FIREOS_MAJOR" -lt 7 ]; then
-    err "Not supported on Fire OS 6 and won't be — its AccessibilityManagerService blocks the Home"
-    err "redirect at the platform level (confirmed via github.com/toolicious/home-on-fire's own"
-    err "compatibility testing, not just this device). Skipping; open FreeMyTV manually instead."
-    return 1
+    warn "Fire OS 6: using the newer, less-tested fallback (HomeWatcherService) — its own"
+    warn "accessibility service never starts there at all (confirmed via github.com/toolicious/"
+    warn "home-on-fire's own compatibility testing). Just the Home button, not the quick-app"
+    warn "remote buttons or the keycode watcher below."
   fi
   if [ ! -d "$launcher_dir" ]; then
-    err "home-redirect/launcher not found next to universal.sh — skipping."
+    err "extras/home-redirect not found next to universal.sh — skipping."
     return 1
   fi
   apk="$launcher_dir/app/build/outputs/apk/debug/app-debug.apk"
@@ -687,7 +690,7 @@ build_and_install_home_redirect() {   # build_and_install_home_redirect [replace
       fi
     elif [ -f "$apk" ]; then
       warn "No local JDK/SDK either — installing the app-debug.apk already sitting in"
-      warn "home-redirect/launcher/ instead. That's whatever was last built there; it may predate recent fixes."
+      warn "extras/home-redirect/ instead. That's whatever was last built there; it may predate recent fixes."
     else
       err "No dev release reachable, no local JDK/SDK, and no app-debug.apk already built locally —"
       err "skipping the Home-redirect helper."
@@ -1195,6 +1198,9 @@ fi
 if [ "$INSTALLED_HOME_REDIRECT_3P" = 1 ]; then
   log "Skipping this script's own app-button remapping below — Home Redirect remaps the Live TV and"
   log "preset app buttons itself (open it on the TV to set that up)."
+elif [ "$INSTALLED_HOME_REDIRECT" = 1 ] && [ -n "$FIREOS_MAJOR" ] && [ "$FIREOS_MAJOR" -lt 7 ]; then
+  log "Skipping this script's own app-button remapping below — it's built on the same accessibility"
+  log "service as the Home redirect, which doesn't run on Fire OS 6 (Home-only fallback above)."
 else
   configure_button_redirects
 fi

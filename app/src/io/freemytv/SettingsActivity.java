@@ -2144,8 +2144,11 @@ public class SettingsActivity extends Activity {
         private void toggleShelfApp() {
             String pkg = shelfRows.get(pickScroll + focus)[0];
             if (shelfOrder.contains(pkg)) shelfOrder.remove(pkg);
-            else if (editingTop || shelfOrder.size() < HomeApps.maxShelf(getContext())) shelfOrder.add(pkg);
-            else return;
+            else if (editingTop || shelfOrder.size() < HomeApps.maxShelf(getContext())) {
+                shelfOrder.add(pkg);
+                // Same as turning Status Icons on: Android 12+ needs this to even see Bluetooth connections.
+                if (editingTop && HomeApps.TOP_BLUETOOTH.equals(pkg)) requestBluetooth();
+            } else return;
             refreshShelfRows(pkg);
         }
 

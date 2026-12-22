@@ -309,13 +309,18 @@ itself...), and wires up the Home button and the remote's dedicated quick-launch
 (Netflix/Prime Video/Disney+/Peacock/**Live TV**/etc. — whichever ones your remote actually has;
 not every remote has all of them, Live TV included) to open Free My TV instead.
 
-**Mac/Linux**, or Windows via Git Bash/WSL:
+**Which one to run:** on a Mac or Linux computer, run `universal.sh`. On Windows, run `universal.ps1`
+— unless you already use Git Bash or WSL there, in which case `universal.sh` works the same as on
+Mac/Linux. They're kept in sync by hand and do the same thing; `universal.ps1` is the only option
+that needs no extra tools installed first on plain Windows.
+
+**Mac/Linux**, or Windows via Git Bash/WSL — [`universal.sh`](universal.sh):
 ```bash
 ./universal.sh              # interactive, prompts for the TV's IP
 ./universal.sh --restore    # undo everything the most recent run disabled/installed
 ```
 
-**Windows**, with no Git Bash/WSL needed, use the PowerShell port, [`universal.ps1`](universal.ps1)
+**Windows**, with no Git Bash/WSL needed — the PowerShell port, [`universal.ps1`](universal.ps1)
 (same menu, same `--restore` undo, as `-Restore`):
 ```powershell
 winget install Google.PlatformTools         # adb, if you don't already have it

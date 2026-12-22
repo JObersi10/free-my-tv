@@ -12,6 +12,11 @@
          (HomeRedirectService's keycode watcher). Not grantable to a normal app at all; force-granted
          over adb the same way as WRITE_SECURE_SETTINGS. -->
     <uses-permission android:name="android.permission.READ_LOGS" />
+    <!-- HomeWatcherService (Fire OS 6 only): survives memory pressure on these older, low-RAM Fire TVs.
+         Never runs on API 26+, so no notification channel is ever needed. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- Fire OS 6 only, same as above: restarts HomeWatcherService after every reboot (BootReceiver). -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application
         android:label="@string/app_name"
@@ -70,5 +75,15 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/home_redirect_service" />
         </service>
+
+        <!-- Fire OS 6 only (HomeWatcherService.wanted()): HomeRedirectService above never actually runs
+             there, since Fire OS 6 never starts a third-party accessibility service at all. -->
+        <service android:name=".HomeWatcherService" android:exported="false" />
+
+        <receiver android:name=".BootReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>
