@@ -538,6 +538,34 @@ entries; its system pieces are in `PROTECTED`. USB debugging opens ADB on 5555 t
   button and names both causes (in likelihood order) instead of a generic "that's the launcher,
   skipping" message. Where Live TV instead opens `com.amazon.tv.livetv` as its own app (the common
   case once it's enabled), it's remappable the ordinary way.
+  `HomeRedirectService` is an `AccessibilityService`, and on Fire OS 6 (Android 7.1) that's the
+  whole problem: Fire OS 6 never starts a third-party accessibility service at all - not "doesn't
+  deliver events to it," the service's own `onCreate`/`onServiceConnected` never run, so none of
+  the above (Home redirect, button redirect, keycode watcher) does anything there, independent of
+  any permission or config. `extras/home-redirect/.../HomeWatcherService.java` is the fallback for
+  just the Home redirect, modeled on `github.com/dyascj/FireFrame`'s own fix for the identical
+  problem: a plain `Service` (`HomeWatcherService.wanted()` gates every entry point to
+  `SDK_INT < 26`, so it's never touched on 26+) tailing `logcat -b events` for
+  `am_resume_activity`/`am_new_intent` lines instead of `TYPE_WINDOW_STATE_CHANGED`, restarted
+  after every reboot by `BootReceiver` (a plain `Service` has no accessibility-style auto-restart).
+  Deliberately doesn't port the button/keycode redirects or FireFrame's CEC-remote Back-key case,
+  to keep its first landing's surface small - real gaps, not yet done, if someone needs them on
+  Fire OS 6. Unverified on real Fire OS 6 hardware as of when this was written (only confirmed to
+  compile against the exact CI toolchain, build-tools 34.0.0/android-34/JDK 17).
+- FreeMyTV's Bluetooth top button (`Bluetooth.java`) hits the same kind of wall from a different
+  angle: `BluetoothDevice`'s own hidden, no-argument `connect()`/`isConnected()` are fully blocked
+  by Android's hidden-API policy at this app's targetSdk (confirmed live via reflection throwing
+  `NoSuchMethodException`, as if the methods didn't exist - not a permission problem). What
+  actually works, following `github.com/saihgupr/AndroidTVBluetooth`'s technique: bind the A2DP,
+  Headset and Input Device **profile proxies** (`BluetoothAdapter.getProfileProxy`, a public API)
+  and reflect into *their* hidden `connect(BluetoothDevice)`/`disconnect(BluetoothDevice)` instead
+  - a different hidden method on a different class, evidently not on the same blocklist tier.
+  Confirmed live too: A2DP's `connect`/`disconnect` work once `BLUETOOTH_ADMIN` is declared (a
+  plain install-time permission pre-Android 12, easy to miss since Status Icons' existing
+  Bluetooth read only ever needed `BLUETOOTH_CONNECT`); the Input Device profile's `connect`
+  still throws `NoSuchMethodException` the same way `BluetoothDevice`'s own did, so a controller
+  paired over Bluetooth can't be connected from here, only a speaker/headphone-type device can.
+  Status (`getConnectionState`, public) works regardless of whether connect does.
 - Recent Apps (`RecentApps`, over a 96×54 `ScreenBlur` copy of the window) is off by default: *Home Settings* →
   *Recent Apps* (`Prefs.recents()`: `off`, `drawer`, `home`) adds the drawer shortcut and the app-switch key, and `home`
   also two Home presses within 700 ms (`HomeActivity.onNewIntent`; not offered on Xiaomi TVs, whose remote sends one
